@@ -1,0 +1,14 @@
+{
+  "name": "tools",
+  "description": "Installs the tools plugin.",
+  "owner": {
+    "name": "ferdidisanti"
+  },
+  "plugins": [
+    {
+      "name": "tools",
+      "source": "./",
+      "description": "Converts a GitHub repo with skills, hooks, MCPs, subagents, etc., into one plugin for Claude Code, Codex, Antigravity and Grok Build."
+    }
+  ]
+}

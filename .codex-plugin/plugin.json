@@ -1,0 +1,20 @@
+{
+  "name": "tools",
+  "version": "0.1.0",
+  "description": "Converts a GitHub repo with skills, hooks, MCPs, subagents, etc., into one plugin for Claude Code, Codex, Antigravity and Grok Build.",
+  "author": {
+    "name": "ferdidisanti",
+    "url": "https://github.com/ferdidisanti"
+  },
+  "homepage": "https://github.com/ferdidisanti/tools",
+  "repository": "https://github.com/ferdidisanti/tools",
+  "license": "MIT",
+  "keywords": [
+    "plugins",
+    "skills",
+    "conversion"
+  ],
+  "skills": [
+    "./skills/"
+  ]
+}

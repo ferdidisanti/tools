@@ -1,0 +1,18 @@
+{
+  "claude": {
+    "version": "2.1.347",
+    "docs": ["https://code.claude.com/docs/en/plugins-reference.md", "https://code.claude.com/docs/en/plugins/components.md"]
+  },
+  "codex": {
+    "version": "0.177.4",
+    "docs": ["https://developers.openai.com/plugins/build/plugins.md", "https://developers.openai.com/codex/hooks.md", "https://developers.openai.com/codex/skills.md"]
+  },
+  "antigravity": {
+    "version": "1.5.31",
+    "docs": ["https://antigravity.google/docs/build-plugins/", "https://antigravity.google/docs/hooks/", "https://antigravity.google/docs/skills/", "https://antigravity.google/docs/subagents/"]
+  },
+  "grok": {
+    "version": "2.0.21",
+    "docs": ["https://docs.grok.com/build/features/skills-plugins-marketplaces.md", "https://docs.grok.com/build/agents-window/plugins.md"]
+  }
+}
