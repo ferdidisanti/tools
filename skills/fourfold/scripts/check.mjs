@@ -1,6 +1,6 @@
 // Checks a finished plugin folder. Every broken reference is a failure.
 import path from 'node:path'
-import {AGENTS, Stop, TITLES, field, findCli, inside, isDir, isFile, listField, listFiles, parseDoc, readJson, readText, runCli} from './lib.mjs'
+import {AGENTS, Stop, TITLES, field, findCli, inside, isDir, isFile, listField, listFiles, parseDoc, readJson, readText, startCli} from './lib.mjs'
 import {LIMITS, base, parent, slug} from './scan.mjs'
 import {installBlocks} from './readme.mjs'
 
@@ -13,14 +13,17 @@ const OWN_FOLDERS = new Set(['scripts', 'references', 'reference', 'assets', 're
 export function expected(root) {
   if (!isDir(root)) throw new Stop(`${root} is not a folder.`, 1)
   const files = listFiles(root), out = {}
-  const skillsIn = dir => files.filter(file => base(file) === 'SKILL.md' && (parent(file) === dir || (parent(parent(file)) === dir && parent(file) !== '')))
+  const skillFiles = files.filter(file => base(file) === 'SKILL.md')
+  const skillsIn = dir => skillFiles.filter(file => parent(file) === dir || (parent(parent(file)) === dir && parent(file) !== ''))
+  // Codex and Grok search every level below a folder.
+  const skillsBelow = dir => skillFiles.filter(file => file.startsWith(dir + '/'))
   const commandsIn = dir => files.filter(file => file.endsWith('.md') && file.startsWith(dir + '/') && base(file) !== 'README.md')
   for (const agent of AGENTS) {
     if (!isFile(path.join(root, MANIFESTS[agent]))) { out[agent] = null; continue }
     const manifest = readJson(path.join(root, MANIFESTS[agent]))
     const dirs = list(manifest.skills).map(inside)
     if (['claude', 'antigravity'].includes(agent) || !dirs.length) dirs.push('skills')
-    const skills = [...new Set(dirs.flatMap(skillsIn))]
+    const skills = [...new Set(dirs.flatMap(['codex', 'grok'].includes(agent) ? skillsBelow : skillsIn))]
     const item = {manifest, skills, commands: [], agents: [], rules: [], servers: {}, hooks: {}, hooksFile: null}
     if (agent === 'claude' || agent === 'grok') {
       const commands = manifest.commands
@@ -52,18 +55,24 @@ export function references(text) {
   const prose = text.replace(/^[ \t]*(```|~~~)[\s\S]*?^[ \t]*\1.*$/gm, '').replace(/`[^`\n]*`/g, '')
   for (const [, target] of prose.matchAll(/\]\(\s*<?([^)>\s]+)>?(?:\s+"[^"]*")?\s*\)/g)) found.push({kind: 'link', ref: target})
   for (const [, target] of prose.matchAll(/^\s*\[[^\]]+\]:\s+<?(\S+?)>?\s*$/gm)) found.push({kind: 'link', ref: target})
-  for (const [, variable, target] of text.matchAll(/\$\{?(CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR)\}?["']?\/([\w./@+-]+)/g)) found.push({kind: variable === 'CLAUDE_SKILL_DIR' ? 'skill' : 'root', ref: target.replace(/[.,:;]+$/, '')})
-  for (const [, target] of text.matchAll(/(?<![\w:/.@$}~*<>{-])((?:\.{1,2}\/)*(?:[\w.@+-]+\/)+[\w.@+-]*\.[A-Za-z]\w{0,7})(?![\w/*{<(-])/g)) found.push({kind: 'path', ref: target})
+  // A path behind [ -f only asks whether the file is there.
+  for (const [, variable, target] of text.matchAll(/(?<!\s-[defrsx] *\\?["']?)\$\{?(CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR)\}?["']?\/([\w./@+-]+)/g)) found.push({kind: variable === 'CLAUDE_SKILL_DIR' ? 'skill' : 'root', ref: target.replace(/[.,:;]+$/, '')})
+  for (const [, target] of text.matchAll(/(?<![\w:/.@$}~*<>{-])((?:\.{1,2}\/)*(?:[\w.@+-]+\/)+[\w.@+-]*\.[A-Za-z]\w{0,7})(?![\w/*{<(-]|:\d)/g)) found.push({kind: 'path', ref: target})
   const seen = new Set()
   return found.filter(item => !seen.has(item.kind + item.ref) && seen.add(item.kind + item.ref))
 }
 
-export function check(root, {notBundled = [], cli = true, licenses = [], plans = []} = {}) {
-  const errors = [], warnings = [], accepted = []
+// `gone` lists the files that the source had and that have another place now, or none. Text that names one of them was broken by the conversion.
+export function check(root, {notBundled = [], licenses = [], plans = [], gone = []} = {}) {
+  const lostFiles = new Set(gone), lostFolders = new Set(gone.map(parent))
+  const errors = [], warnings = [], accepted = [], lost = new Map(), examples = new Map()
+  const texts = new Map(), text = file => { if (!texts.has(file)) texts.set(file, readText(path.join(root, file))); return texts.get(file) }
+  const docs = new Map(), docOf = file => { if (!docs.has(file)) docs.set(file, parseDoc(text(file))); return docs.get(file) }
+  const collect = (map, file, ref) => map.set(file, (map.get(file) ?? new Set()).add(ref))
   const {files, agents} = expected(root)
   const set = new Set(files), folders = new Set(files.flatMap(file => { const out = []; for (let dir = parent(file); dir; dir = parent(dir)) out.push(dir); return out }))
   const exists = target => target === '' || set.has(target) || folders.has(target)
-  const error = (agent, text) => errors.push(agent ? `${TITLES[agent]}: ${text}` : text)
+  const error = (agent, message) => errors.push(agent ? `${TITLES[agent]}: ${message}` : message)
   const guard = (agent, action) => { try { return action() } catch (problem) { if (!(problem instanceof Stop)) throw problem; error(agent, problem.message) } }
 
   for (const file of files.filter(item => /(?:^|\/)(?:plugin|marketplace|hooks|mcp|\.mcp|mcp_config)\.json$/.test(item))) guard(null, () => readJson(path.join(root, file)))
@@ -87,14 +96,14 @@ export function check(root, {notBundled = [], cli = true, licenses = [], plans =
 
     const seen = new Map()
     for (const file of item.skills) {
-      const doc = parseDoc(readText(path.join(root, file))), name = field(doc, 'name')
+      const doc = docOf(file), name = field(doc, 'name')
       if (!name || !field(doc, 'description')) error(agent, `${file} has no name or no description.`)
       if (seen.has(name)) error(agent, `the skill name ${name} is used by ${seen.get(name)} and ${file}.`)
       seen.set(name, file)
       if (String(field(doc, 'description')).length > 1024) warnings.push(`${file} has a description over 1,024 characters.`)
     }
     for (const file of item.agents) {
-      const doc = parseDoc(readText(path.join(root, file)))
+      const doc = docOf(file)
       if (!field(doc, 'name') || !field(doc, 'description')) error(agent, `${file} has no name or no description.`)
       if (agent === 'antigravity' && !/^\s*\[.*\]\s*$/.test(doc.keys.find(key => key.key === 'tools')?.raw ?? '[]')) error(agent, `${file} needs its tools as a list, or Antigravity skips the subagent.`)
     }
@@ -140,7 +149,7 @@ export function check(root, {notBundled = [], cli = true, licenses = [], plans =
     if (visited.has(file)) { for (const agent of who) visited.get(file).add(agent); continue }
     visited.set(file, new Set(who))
     const dir = parent(file)
-    for (const {kind, ref} of references(readText(path.join(root, file)))) {
+    for (const {kind, ref} of references(text(file))) {
       if (kind === 'link' && /^(?:[a-z][\w+.-]*:|#|\/|\$)/i.test(ref)) continue
       if (/[<>{}*|]|\.\.\.|…/.test(ref)) continue
       let clean = ref.replace(/[#?].*$/, '')
@@ -155,11 +164,14 @@ export function check(root, {notBundled = [], cli = true, licenses = [], plans =
         const first = clean.replace(/^(?:\.{1,2}\/)+/, '').split('/')[0]
         if (!OWN_FOLDERS.has(first) || /^(?:https?|www\.)/.test(clean)) continue
       }
-      const ignore = notBundled.find(item => [ref, clean].includes(item.ref) && (item.file === file || item.file === '*'))
+      // The same text can stand in a source file and in the adapters made from it, so a decision counts for both.
+      const ignore = notBundled.find(item => item.file === '*' && [ref, clean].includes(item.ref) || (item.file === file || file.startsWith('adapters/')) && (item.ref === '*' ? item.file === file : [ref, clean].includes(item.ref) || targets.includes(path.posix.join(parent(item.file), item.ref))))
       if (ignore?.reason) { usedIgnores.add(ignore); if (!accepted.some(item => item.file === file && item.ref === ref)) accepted.push({file, ref, reason: ignore.reason}); continue }
-      error(null, `${file} mentions ${clean}, which does not exist (${[...who].map(agent => TITLES[agent]).join(', ')}).`)
+      // A real link must work. Any other path that the source did not have either is an example, a file of the user's project or an old mistake, so somebody has to look.
+      collect(kind === 'link' || targets.some(target => lostFiles.has(target) || lostFolders.has(target)) ? lost : examples, file, clean)
     }
   }
+  for (const [file, refs] of lost) error(null, `${file} names files that do not exist: ${[...refs].join(', ')}.`)
   for (const item of notBundled) if (!usedIgnores.has(item)) warnings.push(`The decision on ${item.ref} in ${item.file} is not needed.`)
 
   // The feature table is a promise. Compare it with what each agent really gets.
@@ -167,7 +179,7 @@ export function check(root, {notBundled = [], cli = true, licenses = [], plans =
   for (const {feature, item: name, plan} of plans) for (const agent of AGENTS) {
     const item = agents[agent], promised = plan[agent].status !== 'dropped'
     if (!item) continue
-    const named = list => list.some(file => field(parseDoc(readText(path.join(root, file))), 'name') === name)
+    const named = list => list.some(file => field(docOf(file), 'name') === name)
     const command = file => file.replace(/\.md$/, '').replaceAll('/', ':').endsWith(name)
     if (feature === 'MCP servers' && promised !== name in item.servers) error(agent, `the table says that the MCP server ${name} is ${plan[agent].status}, but the plugin ${promised ? 'does not have it' : 'has it'} there.`)
     if (feature === 'Skills' && !named(item.skills)) error(agent, `the skill ${name} is missing.`)
@@ -180,12 +192,12 @@ export function check(root, {notBundled = [], cli = true, licenses = [], plans =
 
   // Subagent adapters and their shared files.
   for (const file of agents.claude?.agents ?? []) {
-    const doc = parseDoc(readText(path.join(root, file))), shared = `agents/${base(file)}`
+    const doc = docOf(file), shared = `agents/${base(file)}`
     if (!file.startsWith('.claude-plugin/agents/')) continue
     if (!set.has(shared)) error('claude', `${file} has no shared file ${shared}.`)
     else if (!doc.body.includes(shared)) {
-      const strip = text => text.replace(/<!-- Changed by the Fourfold[\s\S]*?-->\n(?:>.*\n)*/, '').trim()
-      if (strip(doc.body) !== strip(parseDoc(readText(path.join(root, shared))).body)) error('claude', `${file} and ${shared} have different instructions.`)
+      const strip = part => part.replace(/\]\(\s*<?[^)]*\)/g, ']').replace(/<!-- Changed by the Fourfold[\s\S]*?-->\n(?:>.*\n)*/, '').trim()
+      if (strip(doc.body) !== strip(docOf(shared).body)) error('claude', `${file} and ${shared} have different instructions.`)
     }
     const tools = listField(doc, 'tools')
     if (doc.body.includes(`/${shared}`) && tools && !tools.includes('*') && !tools.some(tool => /^Read\b/.test(tool))) error('claude', `${file} tells the subagent to read a file, but the subagent may not use Read.`)
@@ -193,9 +205,9 @@ export function check(root, {notBundled = [], cli = true, licenses = [], plans =
 
   // Sizes. Antigravity cuts long skills off, so a long skill needs its end line and its note.
   for (const file of agents.antigravity?.skills ?? []) {
-    const text = readText(path.join(root, file)), name = field(parseDoc(text), 'name')
-    const long = Buffer.byteLength(parseDoc(text).body) > LIMITS.body || Buffer.byteLength(text) > LIMITS.read || text.split('\n').length > LIMITS.lines
-    if (long && !(text.includes(`ends with the line "End of skill ${name}"`) && text.trimEnd().endsWith(`End of skill ${name}`))) error('antigravity', `${file} is over the size limit and has no note about it.`)
+    const full = text(file), name = field(docOf(file), 'name')
+    const long = Buffer.byteLength(docOf(file).body) > LIMITS.body || Buffer.byteLength(full) > LIMITS.read || full.split('\n').length > LIMITS.lines
+    if (long && !(full.includes(`ends with the line "End of skill ${name}"`) && full.trimEnd().endsWith(`End of skill ${name}`))) error('antigravity', `${file} is over the size limit and has no note about it.`)
   }
 
   if (set.has('README.md') && agents.claude) {
@@ -209,22 +221,27 @@ export function check(root, {notBundled = [], cli = true, licenses = [], plans =
   for (const file of files) if (file.startsWith('.github/workflows/')) warnings.push(`${file} will run on GitHub after publishing.`)
   if (set.has('plugin.json')) error('codex', 'a plugin.json in the main folder overrides the Codex manifest.')
 
-  const validators = cli ? validate(root, error, warnings) : {}
-  return {ok: !errors.length, errors: [...new Set(errors)], warnings: [...new Set(warnings)], accepted, validators, files: files.length, checkedReferencesIn: visited.size}
+  return {ok: !errors.length, errors: [...new Set(errors)], warnings: [...new Set(warnings)], accepted, examples: [...examples].map(([file, refs]) => ({file, refs: [...refs]})), files: files.length, checkedReferencesIn: visited.size}
 }
 
-// The agents' own validators only read files.
-function validate(root, error, warnings) {
-  const results = {}
-  const plans = [['claude', 'claude', ['plugin', 'validate', '--json', root]], ['antigravity', 'agy', ['plugin', 'validate', '--json', root]], ['grok', 'grok', ['plugin', 'validate', root]]]
-  for (const [agent, name, args] of plans) {
+// The agents' own validators only read files. They run side by side.
+export async function validate(root) {
+  const errors = [], warnings = [], validators = {codex: 'has none, the install test covers it'}
+  const calls = [['claude', 'claude', ['plugin', 'validate', '--json', root]], ['antigravity', 'agy', ['plugin', 'validate', '--json', root]], ['grok', 'grok', ['plugin', 'validate', root]]]
+  await Promise.all(calls.map(async ([agent, name, args]) => {
     const cli = findCli(name)
-    if (!cli) { results[agent] = 'CLI not found'; continue }
-    const result = runCli(cli, args)
-    results[agent] = result.ok ? 'passed' : 'failed'
-    if (!result.ok) error(agent, `its validator failed: ${(result.out + result.err).trim().slice(0, 1500)}`)
-    else if (agent === 'antigravity') try { for (const item of JSON.parse(result.out).findings ?? []) if (item.severity === 'warning' && !/never loaded|shadowed|ignored/.test(item.message ?? '')) warnings.push(`Antigravity validator: ${item.file}: ${item.message}`) } catch { /* only extra detail */ }
-  }
-  results.codex = 'no validator; the install test covers it'
-  return results
+    if (!cli) { validators[agent] = 'CLI not found'; return }
+    const result = await startCli(cli, args)
+    validators[agent] = result.ok ? 'passed' : 'failed'
+    if (!result.ok) errors.push(`${TITLES[agent]}: its validator failed: ${messages(result.out) ?? (result.out + result.err).trim().slice(0, 800)}`)
+    else if (agent === 'antigravity') try { for (const item of JSON.parse(result.out).findings ?? []) if (item.severity === 'warning' && !/never loaded|shadowed|ignored|only the first \d+ are loaded/.test(item.message ?? '')) warnings.push(`Antigravity validator: ${item.file}: ${item.message}`) } catch { /* only extra detail */ }
+  }))
+  return {errors, warnings, validators}
+}
+// The error texts in a JSON report, without the rest of it.
+function messages(text) {
+  const found = new Set()
+  const walk = value => { if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) if (key === 'errors' && Array.isArray(item)) item.forEach(entry => found.add(entry.message ?? String(entry))); else if (item?.severity === 'error') found.add(`${item.file}: ${item.message}`); else walk(item) }
+  try { walk(JSON.parse(text)) } catch { return null }
+  return found.size ? [...found].join(' ') : null
 }

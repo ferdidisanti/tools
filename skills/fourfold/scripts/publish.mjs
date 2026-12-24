@@ -15,7 +15,6 @@ export function fingerprint(root) {
 export function refusals(root, report, {approved, permission, licenseReviewed}) {
   const out = []
   const target = `${report.publisher}/${report.origin.target}`
-  if (report.severalPlugins && !report.origin.named) out.push(`The source repo holds several plugins, so the name ${report.origin.target} may be wrong for this one. Ask the user, then convert again with --repo NAME.`)
   if (approved !== target) out.push(`The user must approve this exact repo first: --approved ${target}`)
   if (!report.check?.ok) out.push('The last check failed or is missing.')
   if (!report.install?.ok) out.push('The local install test failed, is missing, or left an agent untested.')

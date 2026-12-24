@@ -47,9 +47,9 @@ test('a hook is dropped only where the agent has no way to run it', () => {
   const droppedIn = agent => plugin.plans.filter(entry => entry.feature === 'Hooks' && entry.plan[agent].status === 'dropped').map(entry => entry.item).sort()
   assert.deepEqual(droppedIn('claude'), [])
   assert.deepEqual(droppedIn('antigravity'), ['Notification', 'PermissionRequest', 'PreCompact', 'SessionEnd'])
-  assert.deepEqual(droppedIn('grok'), ['PermissionRequest', 'SubagentStart'])
+  assert.deepEqual(droppedIn('grok'), ['PermissionRequest'])
   assert.deepEqual(droppedIn('codex'), ['Notification', 'PostToolUseFailure', 'StopFailure'])
-  assert.deepEqual(check(out, {cli: false, plans: plugin.plans}).errors, [])
+  assert.deepEqual(check(out, {plans: plugin.plans}).errors, [])
 })
 
 test('Antigravity runs hooks on files, results, prompts and subagents', () => {
@@ -117,4 +117,18 @@ test('session start kinds and conditions are translated', () => {
   assert.ok(met('Edit(*.ts)', 'Write', {file_path: '/work/src/a.ts'}))
   assert.ok(!met('Edit(src/**)', 'Edit', {file_path: '/work/lib/a.ts'}))
   assert.ok(!met('Bash', 'Edit', {file_path: '/work/a'}))
+})
+
+test('each agent gets only the hook settings that it knows', () => {
+  const {out} = build({
+    SessionEnd: one('', {timeout: 30, async: true, statusMessage: 'Saving'}), PostToolUse: [{matcher: 'Bash', hooks: [{type: 'prompt', prompt: 'Is it safe?', statusMessage: 'x'}]}], SubagentStart: one(),
+  })
+  const hooks = agent => JSON.parse(fs.readFileSync(path.join(out, `adapters/${agent}/hooks.json`), 'utf8')).hooks
+  // Grok refuses fields it does not know, asks a model itself, and passes text on to a subagent.
+  assert.deepEqual(Object.keys(hooks('grok').SessionEnd[0].hooks[0]), ['type', 'command', 'timeout'])
+  assert.deepEqual(hooks('grok').PostToolUse[0].hooks[0], {type: 'prompt', prompt: 'Is it safe?', timeout: 60})
+  assert.match(hooks('grok').SubagentStart[0].hooks[0].command, /hooks\/echo\.mjs/)
+  // Codex stops this event after 3 seconds and does not run prompts there.
+  assert.equal(hooks('codex').SessionEnd[0].hooks[0].timeout, 3)
+  assert.equal(hooks('codex').PostToolUse, undefined)
 })

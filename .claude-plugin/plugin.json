@@ -1,6 +1,6 @@
 {
   "name": "tools",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Converts a GitHub repo with skills, hooks, MCPs, subagents, etc., into one plugin for Claude Code, Codex, Antigravity and Grok Build.",
   "author": {
     "name": "ferdidisanti",

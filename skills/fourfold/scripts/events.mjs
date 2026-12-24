@@ -21,35 +21,39 @@ const CLAUDE_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdi
 const wantsMcp = matcher => /mcp/.test(matcher ?? '')
 const isStopCheck = ({event, hook}) => hook.type === 'prompt' && ['Stop', 'SubagentStop'].includes(event)
 const STOP_CHECK = 'the agent checks the prompt itself once before it stops. No second model decides'
+// Grok can ask a model on these events.
+const GROK_PROMPTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit']
 const CONDITION = 'a small script checks the "if" condition'
 
 // The local files a script loads: relative imports in JavaScript, packages in Python, and any path of the plugin in its text.
-function loads(file, source) {
+function loads(file, source, known) {
   const text = source.read(file), dir = path.posix.dirname(file), found = new Set()
-  const add = target => { if (target !== file && source.files.includes(target)) found.add(target) }
+  const add = target => { if (target !== file && known.has(target)) found.add(target) }
   for (const [, name] of text.matchAll(/(?:from\s+|import\s*\(?\s*|require\s*\(\s*|source\s+|\.\s+)["']?(\.{1,2}\/[\w./-]+)/g)) for (const end of ['', '.js', '.mjs', '.cjs', '.ts', '/index.js']) add(path.posix.normalize(path.posix.join(dir, name + end)))
   if (file.endsWith('.py')) for (const [, name, names] of text.matchAll(/^\s*(?:from\s+([\w.]+)\s+import\s+([\w, ]+)|import\s+[\w.]+)/gm)) {
     const parts = (name ?? '').split('.').filter(Boolean)
     for (const tail of [parts, ...(names ?? '').split(',').map(item => [...parts, item.trim()])]) for (let start = 0; start < tail.length; start++) {
       const end = tail.slice(start).join('/')
-      for (const other of source.files) if (other === `${end}.py` || other === path.posix.join(dir, `${end}.py`)) add(other)
+      add(`${end}.py`); add(path.posix.join(dir, `${end}.py`))
     }
   }
-  for (const other of source.files) if (/\.(?:py|[cm]?js|sh|ps1|rb)$/.test(other) && other.includes('/') && text.includes(other)) add(other)
+  for (const other of source.scripts) if (/\.(?:py|[cm]?js|sh|ps1|rb)$/.test(other) && other.includes('/') && text.includes(other)) add(other)
   return found
 }
 
 // The scripts a command starts and everything they load, so we can see which parts of the event they read.
 export function scriptText(command, args, source) {
   const line = [command, ...(args ?? [])].join(' ')
-  const direct = [], missing = []
+  const direct = [], missing = [], known = new Set(source.files)
   for (const [, file] of line.matchAll(/\$\{?CLAUDE_(?:PLUGIN_ROOT|PROJECT_DIR)\}?["']?[\\/]+([^\s"'`;|&)]+)/g)) {
     const name = path.posix.normalize(file.replaceAll('\\', '/'))
-    if (source.files.includes(name)) direct.push(name)
+    if (known.has(name)) direct.push(name)
     else if (!name.startsWith('..')) missing.push(name)
   }
+  // A command can also build the path in steps. Then the file still stands in it by its name in the plugin.
+  if (!direct.length && /CLAUDE_PLUGIN_ROOT/.test(line)) for (const file of source.scripts) if (file.includes('/') && line.includes('/' + file)) direct.push(file)
   const files = [...direct]
-  for (let index = 0; index < files.length; index++) for (const other of loads(files[index], source)) if (!files.includes(other)) files.push(other)
+  for (let index = 0; index < files.length; index++) for (const other of loads(files[index], source, known)) if (!files.includes(other)) files.push(other)
   return {files, missing, text: files.map(source.read).join('\n') + '\n' + line, directText: direct.map(source.read).join('\n') + '\n' + line}
 }
 
@@ -92,7 +96,8 @@ function grokHook(entry, uses) {
   const {event, matcher, hook} = entry
   if (!EVENTS.grok.includes(event)) return dropped(`Grok has no ${event} event`)
   if (isStopCheck(entry)) return fallback(STOP_CHECK, true)
-  if (!['command', 'http'].includes(hook.type ?? 'command')) return dropped(`Grok does not run ${hook.type} hooks`)
+  if (hook.type === 'prompt' && !hook.if && GROK_PROMPTS.includes(event)) return native()
+  if (!['command', 'http'].includes(hook.type ?? 'command')) return dropped(`Grok does not run ${hook.type} hooks${hook.type === 'prompt' ? ' on this event' : ''}`)
   if (uses.transcript === 'direct') return dropped('the script reads the chat log, which has another format in Grok')
   if (uses.envFile) return dropped('the script sets variables through CLAUDE_ENV_FILE, which Grok does not have')
   const command = (hook.type ?? 'command') === 'command', late = 'Grok ignores text from this event, so a small script gives it to the model with the next tool result, or before the turn ends'
@@ -104,7 +109,6 @@ function grokHook(entry, uses) {
     return matcher && matcher !== '*' ? command ? fallback('a small script translates the kinds of session start', true, target) : fallback('the kinds of session start have other names there', false, target) : native()
   }
   if (event === 'UserPromptSubmit' && uses.context) return command ? {...fallback(late, true), waits: true} : dropped('Grok ignores text that a prompt hook returns')
-  if (event === 'SubagentStart' && uses.context) return dropped('Grok ignores text that this hook returns, and the subagent has no other way to get it')
   if (TOOL_EVENTS.has(event) && command) {
     const reasons = []
     // Grok sends its own tool names. A script that compares them with "Bash" would never act.
@@ -149,7 +153,8 @@ export function planHooks(source, decisions = {}) {
     const text = script.text
     const uses = {
       fileInput: /file_path|old_string|new_string|notebook_path/.test(text),
-      transcript: /transcript_path/.test(script.directText) ? 'direct' : /transcript_path/.test(text) ? 'partly' : false,
+      // A script that also works with the prompt or the tool call still does that part.
+      transcript: /transcript_path/.test(script.directText) && !/\b(?:prompt|tool_input|tool_name)\b/.test(script.directText) ? 'direct' : /transcript_path/.test(text) ? 'partly' : false,
       projectDir: /CLAUDE_PROJECT_DIR/.test(text),
       envFile: /CLAUDE_ENV_FILE/.test(text),
       options: /CLAUDE_PLUGIN_OPTION_/.test(text),
@@ -252,7 +257,6 @@ export function planServers(source, decisions = {}) {
         entry.plan.grok = fallback('set the values as environment variables')
         entry.config.grok = mapStrings(server, value => value.replace(/\$\{user_config\.(\w+)\}/g, '${$1}'))
       }
-      if (server.headersHelper) entry.plan.grok = dropped('Grok has no script that supplies headers')
     }
     applyDecision(entry.plan, decisions[`mcp:${name}`], `mcp:${name}`)
     out.push(entry)

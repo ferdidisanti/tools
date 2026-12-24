@@ -1,7 +1,7 @@
 // Shared helpers: files, frontmatter, processes.
 import fs from 'node:fs'
 import path from 'node:path'
-import {spawnSync} from 'node:child_process'
+import {spawn, spawnSync} from 'node:child_process'
 
 export const AGENTS = ['claude', 'codex', 'antigravity', 'grok']
 export const TITLES = {claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', grok: 'Grok Build'}
@@ -144,10 +144,25 @@ export function findCli(name) {
   }
   return null
 }
-export function runCli(file, args, options = {}) {
-  if (!file.endsWith('.cmd')) return run(file, args, options)
+function cliCall(file, args) {
+  if (!file.endsWith('.cmd')) return [file, args, {}]
   const unsafe = args.find(arg => /["%!^&|<>\r\n]/.test(arg))
   if (unsafe) throw new Stop(`Cannot pass "${unsafe}" to ${path.basename(file)} safely.`, 1)
-  const line = [file, ...args].map(arg => `"${arg}"`).join(' ')
-  return run(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {...options, windowsVerbatimArguments: true})
+  return [process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `"${[file, ...args].map(arg => `"${arg}"`).join(' ')}"`], {windowsVerbatimArguments: true}]
+}
+// Like run, but several calls can go on at the same time.
+export function start(command, args, {timeout = 120000, ...options} = {}) {
+  return new Promise(resolve => {
+    const child = spawn(command, args, {windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...options})
+    let out = '', err = '', failed = null
+    const timer = setTimeout(() => { failed = `stopped after ${timeout / 1000} seconds`; child.kill() }, timeout)
+    child.stdout.setEncoding('utf8').on('data', data => { out += data })
+    child.stderr.setEncoding('utf8').on('data', data => { err += data })
+    child.on('error', error => { clearTimeout(timer); resolve({ok: false, missing: error.code === 'ENOENT', status: null, out, err: err + (error.code === 'ENOENT' ? '' : error.message)}) })
+    child.on('close', status => { clearTimeout(timer); resolve({ok: status === 0 && !failed, missing: false, status, out, err: err + (failed ?? '')}) })
+  })
+}
+export async function startCli(file, args, options = {}) {
+  const [command, list, more] = cliCall(file, args)
+  return start(command, list, {...options, ...more})
 }

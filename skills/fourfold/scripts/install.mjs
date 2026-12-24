@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import {AGENTS, TITLES, field, findCli, isDir, isFile, parseDoc, readJson, readText, runCli, slash} from './lib.mjs'
+import {AGENTS, TITLES, field, findCli, isDir, isFile, parseDoc, readJson, readText, slash, startCli} from './lib.mjs'
 import {base} from './scan.mjs'
 import {expected} from './check.mjs'
 
@@ -34,7 +34,7 @@ function askCodex(cli, requests, options) {
     const child = windows ? spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${cli}" "app-server""`], {...options, windowsVerbatimArguments: true, windowsHide: true}) : spawn(cli, ['app-server'], options)
     const answers = {}
     let buffer = '', closed = false
-    const finish = () => { if (closed) return; closed = true; clearTimeout(timer); child.stdin.end(); setTimeout(() => { child.kill(); resolve(answers) }, 500) }
+    const finish = () => { if (closed) return; closed = true; clearTimeout(timer); child.stdin.end(); child.once('close', () => resolve(answers)); child.kill(); setTimeout(() => resolve(answers), 500) }
     const timer = setTimeout(finish, 45000)
     const send = message => child.stdin.write(JSON.stringify(message) + '\n')
     child.on('error', finish)
@@ -63,14 +63,14 @@ async function testOne(agent, root, item, remote, folder) {
   const home = path.join(folder, agent), work = path.join(home, 'work')
   fs.mkdirSync(work, {recursive: true})
   const options = {cwd: work, env: profileFor(home)}
-  const call = (...args) => runCli(cli, args, {...options, timeout: 180000})
-  const version = call('--version').out.trim().split('\n')[0]
+  const call = (...args) => startCli(cli, args, {...options, timeout: 180000})
+  const version = (await call('--version')).out.trim().split('\n')[0]
   const name = item.manifest.name, local = slash(path.resolve(root)), marketplaceFile = path.join(root, '.claude-plugin/marketplace.json')
   const full = `${name}@${isFile(marketplaceFile) ? readJson(marketplaceFile).name : name}`
   const failures = [], commands = []
-  const step = (...args) => {
+  const step = async (...args) => {
     commands.push(`${CLIS[agent]} ${args.join(' ')}`)
-    const result = call(...args)
+    const result = await call(...args)
     if (!result.ok) failures.push(`"${commands[commands.length - 1]}" failed: ${(result.err + result.out).trim().slice(-600)}`)
     return result
   }
@@ -84,24 +84,26 @@ async function testOne(agent, root, item, remote, folder) {
   const skills = item.skills.map(file => nameOf(root, file)), found = {}
 
   if (agent === 'claude') {
-    step('plugin', 'marketplace', 'add', remote ?? local)
-    step('plugin', 'install', full)
-    const text = call('plugin', 'details', full).out
+    await step('plugin', 'marketplace', 'add', remote ?? local)
+    await step('plugin', 'install', full)
+    const text = (await call('plugin', 'details', full)).out
     const part = label => { const match = text.match(new RegExp(`^\\s*${label} \\((\\d+)\\)[ \\t]*([\\s\\S]*?)(?=^\\s*(?:Skills|Agents|Hooks|MCP servers|LSP servers) \\(|\\n\\s*\\n)`, 'm')); return {count: Number(match?.[1] ?? 0), names: (match?.[2] ?? '').replace(/\(.*?\)/g, '').split(/[\s,]+/).filter(Boolean)} }
     const commands_ = item.commands.map(file => file.replace(/^.*?commands\//, '').replace(/\.md$/, '').replaceAll('/', ':'))
     // The list of Claude Code leaves out commands in subfolders, but its validator names them.
     const nested = commands_.filter(command => command.includes(':'))
-    if (nested.length) { const known = call('plugin', 'validate', local).out; compare('commands in subfolders', nested, nested.filter(command => known.includes(`${name}:${command}`))) }
+    if (nested.length) { const known = (await call('plugin', 'validate', local)).out; compare('commands in subfolders', nested, nested.filter(command => known.includes(`${name}:${command}`))) }
     const wanted = new Set([...skills, ...commands_.filter(command => !command.includes(':'))])
     const events = new Set(item.hookFiles.flatMap(file => Object.keys(readJson(path.join(root, file)).hooks ?? {})))
     for (const [what, label, size] of [['skills and commands', 'Skills', wanted.size], ['subagents', 'Agents', item.agents.length], ['hook events', 'Hooks', events.size], ['MCP servers', 'MCP servers', Object.keys(item.servers).length]]) {
       found[what] = part(label).count
-      if (found[what] !== size) failures.push(`${what}: ${found[what]} found, ${size} expected`)
+      // Newer versions list a command and a skill of the same name as two entries.
+      const twins = what === 'skills and commands' ? commands_.filter(command => skills.includes(command)).length : 0
+      if (found[what] !== size && found[what] !== size + twins) failures.push(`${what}: ${found[what]} found, ${size} expected`)
     }
   }
   if (agent === 'codex') {
-    step('plugin', 'marketplace', 'add', remote ?? local)
-    step('plugin', 'add', full)
+    await step('plugin', 'marketplace', 'add', remote ?? local)
+    await step('plugin', 'add', full)
     const answers = await askCodex(cli, [['skills/list', {cwds: [work]}], ['hooks/list', {cwds: [work]}]], options)
     const listed = (answers['skills/list']?.data ?? []).flatMap(entry => entry.skills ?? []).map(skill => skill.name).filter(skill => skill.startsWith(name + ':')).map(skill => skill.slice(name.length + 1))
     const hookData = answers['hooks/list']?.data?.[0] ?? {}, hooks = (hookData.hooks ?? []).filter(hook => hook.pluginId === full)
@@ -110,13 +112,13 @@ async function testOne(agent, root, item, remote, folder) {
     compare('hook events', [...new Set(wantedHooks)], [...new Set(hooks.map(hook => hook.eventName.toLowerCase()))])
     if (hooks.length !== wantedHooks.length) failures.push(`hooks: ${hooks.length} found, ${wantedHooks.length} expected`)
     for (const problem of [...(hookData.warnings ?? []), ...(hookData.errors ?? [])]) failures.push(`hooks: ${typeof problem === 'string' ? problem : JSON.stringify(problem)}`)
-    const servers = (parseJson(call('mcp', 'list', '--json').out) ?? []).map(server => server.name)
+    const servers = (parseJson((await call('mcp', 'list', '--json')).out) ?? []).map(server => server.name)
     compare('MCP servers', Object.keys(item.servers), servers)
     Object.assign(found, {skills: listed.length, hooks: hooks.length, 'MCP servers': servers.length})
   }
   if (agent === 'antigravity') {
-    step('plugin', 'install', remote ? `https://github.com/${remote}` : local)
-    const entry = (parseJson(call('plugin', 'list', '--json').out) ?? []).find(plugin => plugin.name === name)
+    await step('plugin', 'install', remote ? `https://github.com/${remote}` : local)
+    const entry = (parseJson((await call('plugin', 'list', '--json')).out) ?? []).find(plugin => plugin.name === name)
     if (!entry) failures.push('the plugin is not in the list of installed plugins')
     compare('skills', skills, entry?.skills ?? [])
     compare('subagents', item.agents.map(file => nameOf(root, file)), entry?.agents ?? [])
@@ -126,12 +128,13 @@ async function testOne(agent, root, item, remote, folder) {
     Object.assign(found, {skills: entry?.skills?.length ?? 0, subagents: entry?.agents?.length ?? 0, rules: entry?.rules?.length ?? 0, hooks: entry?.hooks?.length ?? 0, 'MCP servers': entry?.mcpServers?.length ?? 0})
   }
   if (agent === 'grok') {
-    step('plugin', 'install', remote ?? local, '--trust')
-    const data = parseJson(call('inspect', '--json').out) ?? {}
+    await step('plugin', 'install', remote ?? local, '--trust')
+    const data = parseJson((await call('inspect', '--json')).out) ?? {}
     const own = list => (list ?? []).filter(entry => (entry.source?.plugin_name ?? entry.plugin_name) === name)
     const commands_ = item.commands.map(file => file.replace(/^.*?commands\//, '').replace(/\.md$/, '').replaceAll('/', ':'))
-    const listed = own(data.skills).map(skill => skill.name)
-    compare('skills and commands', [...new Set([...skills, ...commands_])], listed)
+    // Grok writes clean_up as clean-up.
+    const plain = list => [...new Set(list.map(item => item.toLowerCase().replaceAll('_', '-')))], listed = own(data.skills).map(skill => skill.name)
+    compare('skills and commands', plain([...skills, ...commands_]), plain(listed))
     compare('subagents', item.agents.map(file => `${name}:${nameOf(root, file)}`), own(data.agents).map(entry => entry.name))
     compare('MCP servers', Object.keys(item.servers), own(data.mcpServers).map(entry => entry.name))
     const hooks = own(data.hooks).length, wanted = item.hookFiles.length
@@ -146,7 +149,9 @@ export async function testInstall(root, {remote = null, agents = AGENTS, keep = 
   const folder = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ff-'))
   const results = {}
   try {
-    for (const agent of agents) results[agent] = items[agent] ? await testOne(agent, root, items[agent], remote, folder) : {status: 'failed', failures: ['the manifest is missing']}
+    // Each agent has a profile of its own, so all tests can run at the same time.
+    const done = await Promise.all(agents.map(agent => items[agent] ? testOne(agent, root, items[agent], remote, folder) : {status: 'failed', failures: ['the manifest is missing']}))
+    agents.forEach((agent, index) => { results[agent] = done[index] })
   } finally {
     if (!keep) try { fs.rmSync(folder, {recursive: true, force: true, maxRetries: 5, retryDelay: 300}) } catch { console.error(`Could not remove ${folder}. Remove it by hand.`) }
   }

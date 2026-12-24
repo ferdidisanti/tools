@@ -1,18 +1,18 @@
 {
   "claude": {
-    "version": "2.1.347",
+    "versions": ["2.1.347", "2.1.358"],
     "docs": ["https://code.claude.com/docs/en/plugins-reference.md", "https://code.claude.com/docs/en/plugins/components.md"]
   },
   "codex": {
-    "version": "0.177.4",
+    "versions": ["0.177.4", "0.180.0"],
     "docs": ["https://developers.openai.com/plugins/build/plugins.md", "https://developers.openai.com/codex/hooks.md", "https://developers.openai.com/codex/skills.md"]
   },
   "antigravity": {
-    "version": "1.5.31",
-    "docs": ["https://antigravity.google/docs/build-plugins/", "https://antigravity.google/docs/hooks/", "https://antigravity.google/docs/skills/", "https://antigravity.google/docs/subagents/"]
+    "versions": ["1.5.31", "1.6.4"],
+    "docs": ["https://antigravity.google/docs/build-plugins.md", "https://antigravity.google/docs/hooks.md", "https://antigravity.google/docs/skills.md", "https://antigravity.google/docs/subagents.md"]
   },
   "grok": {
-    "version": "2.0.21",
-    "docs": ["https://docs.grok.com/build/features/skills-plugins-marketplaces.md", "https://docs.grok.com/build/agents-window/plugins.md"]
+    "versions": ["2.0.21", "1.0.116"],
+    "docs": ["https://docs.grok.com/build/features/skills-plugins-marketplaces.md", "https://docs.grok.com/build/agents-window/plugins.md", "~/.grok/docs/user-guide (written by the CLI itself, no network needed)"]
   }
 }
