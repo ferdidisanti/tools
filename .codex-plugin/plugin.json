@@ -1,6 +1,6 @@
 {
   "name": "tools",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Converts a GitHub repo with skills, hooks, MCPs, subagents, etc., into one plugin for Claude Code, Codex, Antigravity and Grok Build.",
   "author": {
     "name": "ferdidisanti",
@@ -14,6 +14,16 @@
     "skills",
     "conversion"
   ],
+  "interface": {
+    "displayName": "Fourfold",
+    "shortDescription": "Turns any GitHub repo of skills or plugins into one plugin for four agents",
+    "developerName": "ferdidisanti",
+    "category": "Developer Tools",
+    "websiteURL": "https://github.com/ferdidisanti/tools",
+    "defaultPrompt": [
+      "Convert https://github.com/OWNER/REPO with fourfold"
+    ]
+  },
   "skills": [
     "./skills/"
   ]

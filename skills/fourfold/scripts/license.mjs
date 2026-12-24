@@ -40,6 +40,9 @@ export function classify(raw) {
 
 const OPEN_IDS = /^(?:apache(?: license,?)?[- ](?:version )?2\.0|mit(?: license)?|mit-0|isc|bsd-[23]-clause|mpl-2\.0|[al]?gpl-[23]\.[01](?:-only|-or-later)?|unlicense|cc0-1\.0|cc-by(?:-sa)?-4\.0)$/i
 
+// Each of these allows a changed copy beside parts under the others, as long as every license text stays in place.
+const PERMISSIVE = new Set(['MIT', 'MIT-0', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-2.0', 'Unlicense', 'CC0-1.0'])
+
 // read(file) returns text for a file of the repo. files are repo paths; root is the plugin folder in that repo.
 export function reviewLicenses(files, read, root, skills) {
   const texts = files.filter(file => LICENSE_FILE.test(path.posix.basename(file)) && !/\.(?:m?[jt]sx?|py|json|ya?ml|html|png|svg)$/i.test(file))
@@ -85,7 +88,7 @@ export function reviewLicenses(files, read, root, skills) {
   let verdict = 'open', reason = `Clear open-source license (${[...ids].join(', ')}).`
   if (states.has('custom') || states.has('noncommercial')) { verdict = 'review'; reason = 'A custom, unclear or non-commercial license applies to part of this plugin.' }
   else if (states.has('none') || states.has('noderivatives')) { verdict = 'local-only'; reason = states.has('none') ? 'Part of this plugin has no license, so nobody but the author may publish it.' : 'The license does not allow changed versions.' }
-  else if (ids.size > 1) { verdict = 'review'; reason = `Parts of this plugin have different licenses (${[...ids].join(', ')}).` }
+  else if (ids.size > 1 && ![...ids].every(id => id.split(' or ').every(one => PERMISSIVE.has(one)))) { verdict = 'review'; reason = `Parts of this plugin have different licenses (${[...ids].join(', ')}).` }
   // A repo can need both: terms to read, and a part that nobody but the author may publish.
   const localOnly = states.has('none') || states.has('noderivatives')
   if (verdict === 'review' && localOnly) reason += ' Another part has no license or does not allow changed versions.'

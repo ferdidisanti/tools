@@ -16,4 +16,4 @@ This is a working list, not legal advice. Read the license text of the source. I
 
 Files that Fourfold adds (`adapters/run/*.mjs`) are under the MIT License and say so in their first lines.
 
-A repo and its folders can have different licenses. The script checks the repo, every skill, every `license` field and every folder with its own license text. A field without a license text counts as unclear, because most licenses require the text.
+A repo and its folders can have different licenses. Parts under MIT, MIT-0, ISC, BSD, Apache-2.0, Unlicense and CC0 may stand side by side, because each license text stays in place. Any other mix needs the user's review. The script checks the repo, every skill, every `license` field and every folder with its own license text. A field without a license text counts as unclear, because most licenses require the text.

@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url'
 import {AGENTS, TITLES, field, firstParagraph, parseDoc, quoted, readText, renderDoc, repairHeader, setField, toJson} from './lib.mjs'
 import {LIMITS, base} from './scan.mjs'
 import {applyDecision} from './events.mjs'
-import {LONG_NOTE, SHELL_NOTE, addNotes, delegationNotes, mentions, placeholderNotes, relative} from './notes.mjs'
+import {FORK_NOTE, LONG_NOTE, SHELL_NOTE, addNotes, delegationNotes, mentions, moveLinks, nativeText, placeholderNotes, relative} from './notes.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const template = name => readText(path.join(here, 'templates', name))
@@ -17,7 +17,11 @@ const AGY_TOOLS = {
   Bash: ['run_command', 'manage_task'], BashOutput: ['manage_task'], KillShell: ['manage_task'], KillBash: ['manage_task'],
   WebSearch: ['search_web'], WebFetch: ['search_web'], Agent: ['invoke_subagent'], Task: ['invoke_subagent'], AskUserQuestion: ['ask_question'],
 }
+const GROK_FIELDS = new Set(['type', 'command', 'args', 'url', 'prompt', 'model', 'timeout', 'env', 'failClosed', 'onFailure'])
 const AGY_ALL = ['read_file', 'edit_file', 'write_file', 'run_command', 'manage_task', 'search_web']
+
+// The notice and the notes that this conversion put into a file. A file for one agent does without them.
+const CHANGED = /<!-- Changed by the Fourfold conversion[^\n]*-->\n(?:> [^\n]*\n)*\n?/
 
 export const words = list => list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
 const overLimit = text => Buffer.byteLength(parseDoc(text).body) > LIMITS.body || Buffer.byteLength(text) > LIMITS.read || text.split('\n').length > LIMITS.lines
@@ -65,7 +69,7 @@ export function buildSkills(context) {
     const soften = reason => { for (const agent of others) if (plan[agent].status === 'native') plan[agent] = fallback(reason) }
     if (field(doc, 'hooks') !== undefined) soften('the hooks inside the skill header do not run')
     if (field(doc, 'context') === 'fork') {
-      notes.push('Claude Code runs this skill in a separate subagent. In any other agent, start a generic subagent with a fresh context for it if you can.')
+      notes.push(FORK_NOTE)
       soften('a note asks the agent to use a separate subagent')
     }
     if (/!`[^`]+`/.test(doc.body)) { notes.push(SHELL_NOTE); soften('a note asks the agent to run the embedded shell commands') }
@@ -73,21 +77,21 @@ export function buildSkills(context) {
     if (!skill.dir) for (const agent of ['codex', 'grok']) if (plan[agent].status === 'native') plan[agent] = fallback('a small skill points to the SKILL.md file in the main folder')
     decide(context, 'skill', skill.name, plan)
 
-    notes.unshift(...AGENTS.filter(agent => plan[agent].status === 'dropped').map(agent => `In ${TITLES[agent]}, do not run this skill: ${plan[agent].reason}. Tell the user this and stop.`))
+    notes.unshift(...AGENTS.filter(agent => plan[agent].status === 'dropped').map(agent => ({for: [agent], text: `do not run this skill: ${plan[agent].reason}. Tell the user this and stop.`})))
     if (skill.long) notes.unshift(LONG_NOTE(skill.name))
     notes.push(...placeholderNotes(doc.body, skill.dir), ...delegationNotes(doc.body, skill.dir, source.agents))
-    for (const program of source.bin) if (mentions(doc.body, program.name)) notes.push(`The program \`${program.name}\` is \`${relative(skill.dir, program.file)}\`. Use that path if the name alone is not found.`)
+    for (const program of source.bin) if (mentions(doc.body, program.name)) notes.push({for: others, text: `the program \`${program.name}\` is \`${relative(skill.dir, program.file)}\` seen from this file.`})
 
     const finish = list => addNotes(renderDoc(doc), list, plugin.date, skill.long ? `End of skill ${skill.name}` : '')
     let text_ = notes.length ? finish(notes) : ''
     if (!skill.long && overLimit(text_)) {
       // The notes alone would push this skill over the Antigravity limit, so they go into a file of their own.
       const file = `adapters/notes/${skill.name}.md`
-      tree.make(file, `# Notes for ${skill.name}\n\nPaths are relative to the SKILL.md file of the skill.\n\n${notes.map(note => `- ${note}`).join('\n')}\n`, `notes on the skill ${skill.name} for the four agents`)
-      text_ = finish([`Read \`${relative(skill.dir, file)}\` first.`])
+      tree.make(file, `# Notes for ${skill.name}\n\nPaths are relative to the SKILL.md file of the skill.\n\n${addNotes('', notes, plugin.date).split('\n').filter(line => line.startsWith('> ')).map(line => line.slice(2)).join('\n')}\n`, `notes on the skill ${skill.name} for the four agents`)
+      text_ = finish([{for: AGENTS, text: `Read \`${relative(skill.dir, file)}\` first.`}])
       if (overLimit(text_)) {
         skill.long = true
-        text_ = finish([LONG_NOTE(skill.name), `Read \`${relative(skill.dir, file)}\` too.`])
+        text_ = finish([LONG_NOTE(skill.name), {for: AGENTS, text: `Read \`${relative(skill.dir, file)}\` too.`}])
         if (plan.antigravity.status === 'native') plan.antigravity = fallback('the file is over the Antigravity size limit, so a note tells it to read the rest')
       }
     }
@@ -97,22 +101,37 @@ export function buildSkills(context) {
     let codexDir = skill.dir
     if (!skill.dir) {
       // Codex does not find a skill in the main folder, and Grok would search every subfolder for more.
-      codexDir = `adapters/skills/main/${skill.name}`
-      tree.make(`${codexDir}/SKILL.md`, `---
-name: ${skill.name}
-description: ${quoted(field(doc, 'description'))}
-${manual ? 'disable-model-invocation: true\n' : ''}---
-
-Read \`${relative(codexDir, 'SKILL.md')}\` completely and follow it. The path is relative to this file. Paths in that file are relative to its own folder. If you cannot read it, say so and stop.
-`, `the skill ${skill.name} for Codex and Grok Build`)
-      skillDirs.codex.push(codexDir)
-      skillDirs.grok.push(codexDir)
+      codexDir = `adapters/codex/skills/${skill.name}`
+      for (const agent of ['codex', 'grok']) {
+        const dir = `adapters/${agent}/skills/${skill.name}`
+        makeSkill(context, agent, dir, {name: skill.name, description: field(doc, 'description'), manual, reason: `the skill ${skill.name}`}, `Read \`${relative(dir, 'SKILL.md')}\` completely and follow it. Paths in that file are relative to its own folder.\n`)
+      }
     }
-    if (manual) policyFile(context, codexDir, 'only the user starts this skill in Codex')
+    if (manual && skill.dir) policyFile(context, codexDir, 'only the user starts this skill in Codex')
     plugin.plans.push({feature: 'Skills', item: skill.name, plan})
     parents.add(/^skills\/[^/]+$/.test(skill.dir) ? 'skills' : skill.dir)
   }
-  for (const agent of AGENTS) skillDirs[agent].push(...[...parents].filter(dir => dir || !['codex', 'grok'].includes(agent)))
+  // Codex and Grok search subfolders too. If skills/ holds more than Claude Code would load, name each skill for them.
+  const own = source.skills.filter(skill => /^skills\/[^/]+$/.test(skill.dir)).map(skill => skill.dir)
+  const deeper = own.length && source.files.some(file => file.startsWith('skills/') && base(file) === 'SKILL.md' && tree.has(file) && !own.some(dir => file.startsWith(dir + '/')))
+  for (const agent of AGENTS) {
+    const searches = ['codex', 'grok'].includes(agent)
+    skillDirs[agent].unshift(...[...parents].flatMap(dir => dir === 'skills' && deeper && searches ? own : dir || !searches ? [dir] : []))
+  }
+}
+
+// Writes a skill that only one agent reads.
+function makeSkill(context, agent, dir, {name, description, manual, reason}, body) {
+  const header = `name: ${name}\ndescription: ${quoted(String(description).slice(0, 1000))}\n${manual ? 'disable-model-invocation: true\n' : ''}`
+  context.tree.make(`${dir}/SKILL.md`, `---\n${header}---\n\n${body}`, `${reason} for ${TITLES[agent]}`)
+  if (manual && agent === 'codex') policyFile(context, dir, 'only the user starts this skill in Codex')
+  context.skillDirs[agent].push(dir)
+}
+
+// The text of a source file as a skill body. A text over the size limit of Antigravity stays in its own file.
+function skillBody(file, body, options, intro = '') {
+  const text = intro + nativeText(body, {...options, from: path.posix.dirname(file)})
+  return options.agent !== 'antigravity' || Buffer.byteLength(text) < LIMITS.body - 200 ? text : `${intro}Read \`${relative(options.dir, file)}\` completely and follow it.\n`
 }
 
 // The Antigravity tool list for a subagent. Without a list, Antigravity gives only read-only tools.
@@ -148,17 +167,13 @@ export function buildAgents(context) {
       const header = parseDoc(tree.read(agent.shared))
       repairHeader(header)
       if (!field(header, 'name')) setField(header, 'name', agent.name)
-      const canRead = everything ? !(agent.blocked ?? []).includes('Read') : agent.tools.some(tool => /^Read\b/.test(tool))
-      agent.embedded = !canRead
-      header.body = canRead
-        ? `\nRead \`\${CLAUDE_PLUGIN_ROOT}/${agent.shared}\` completely before you start, and follow it as your own instructions.\nWhere that file says CLAUDE_PLUGIN_ROOT, use \`\${CLAUDE_PLUGIN_ROOT}\`.\nIf you cannot read it, say so and stop.\n`
-        : `\n${header.body.trim()}\n`
-      tree.make(`.claude-plugin/agents/${base(agent.shared)}`, renderDoc(header), 'the original subagent settings, for Claude Code and Grok Build')
+      header.body = moveLinks(header.body, 'agents', '.claude-plugin/agents')
+      tree.make(`.claude-plugin/agents/${base(agent.shared)}`, renderDoc(header), 'the original subagent, for Claude Code and Grok Build')
     }
 
     const shared = parseDoc(tree.read(agent.shared)), notes = []
-    if (/CLAUDE_PLUGIN_ROOT/.test(shared.body)) notes.push(`If the name CLAUDE_PLUGIN_ROOT is still visible below, it means the folder of this plugin, which is the parent of the \`agents\` folder. In Antigravity that is \`~/.gemini/config/plugins/${name}\`.`)
-    if (scoped.length) notes.push(`Keep to these limits: ${scoped.map(tool => `use ${tool.replace('(', ' only for ').replace(/\)$/, '')}`).join('; ')}.`)
+    if (/CLAUDE_PLUGIN_ROOT/.test(shared.body)) notes.push({for: AGENTS, text: `CLAUDE_PLUGIN_ROOT is the parent of the \`agents\` folder that holds this file. In Antigravity that is \`~/.gemini/config/plugins/${name}\`.`})
+    if (scoped.length) notes.push({for: AGENTS, text: `Keep to these limits: ${scoped.map(tool => `use ${tool.replace('(', ' only for ').replace(/\)$/, '')}`).join('; ')}.`})
     const license = shared.keys.filter(item => item.key === 'license')
     shared.keys = []
     setField(shared, 'name', agent.name)
@@ -172,34 +187,25 @@ export function buildAgents(context) {
 
     plugin.plans.push({feature: 'Subagents', item: agent.name, plan: decide(context, 'agent', agent.name, plan)})
     const limits = [agent.tools && !everything ? `may use only ${agent.tools.join(', ')}` : '', agent.blocked?.length ? `must not use ${agent.blocked.join(', ')}` : ''].filter(Boolean)
-    rows.push(`| ${agent.name} | \`${relative(`adapters/skills/subagents/${name}-subagents`, agent.shared)}\` | ${cell(agent.description)} | ${cell(limits.join('; ') || 'none')} |`)
+    rows.push(`| ${agent.name} | \`${relative(`adapters/codex/skills/${name}-subagents`, agent.shared)}\` | ${cell(agent.description)} | ${cell(limits.join('; ') || 'none')} |`)
   }
 
-  const dir = `adapters/skills/subagents/${name}-subagents`
+  const dir = `adapters/codex/skills/${name}-subagents`
   const use = 'Use when a task or a skill asks for one of them by name.'
   let description = `Starts the subagents of the ${name} plugin: ${words(source.agents.map(agent => agent.name))}. ${use}`
   if (description.length > 1000) description = `Starts the ${source.agents.length} subagents of the ${name} plugin. ${use}`
-  tree.make(`${dir}/SKILL.md`, `---
-name: ${name}-subagents
-description: ${quoted(description)}
----
+  makeSkill(context, 'codex', dir, {name: `${name}-subagents`, description, reason: 'lists the subagents'}, `Paths are relative to this file.
 
-# Subagents of ${name}
+1. Start a generic subagent with a fresh context, without the history of this chat.
+2. Tell it to read the file from the table first, by its absolute path, and to follow it. Add the task, the files it needs and its limits.
+3. Wait for its report. If it could not read the file, the result does not count.
 
-Codex cannot register the subagents of a plugin. Start them this way:
-
-1. Find the subagent in the table. Paths are relative to this file. Turn the path into an absolute path.
-2. Start a generic subagent with a fresh context, without the history of this chat.
-3. Tell it to read that file completely first and to follow it. Give it the task, the files it needs and the limits from the table.
-4. Wait until it reports. If it could not read the file, the result does not count.
-
-If you have no tool that starts subagents, say so and stop. Do not play the part of the subagent yourself.
+If you have no tool that starts subagents, say so and stop. Do not play the subagent yourself.
 
 | Subagent | File | Use it for | Limits |
 | --- | --- | --- | --- |
 ${rows.join('\n')}
-`, 'lists the subagents for Codex')
-  context.skillDirs.codex.push(dir)
+`)
 }
 
 export function buildCommands(context) {
@@ -207,10 +213,10 @@ export function buildCommands(context) {
   const taken = new Set(source.skills.map(skill => skill.name))
   for (const command of source.commands) {
     const twin = taken.has(command.slug)
-    const reason = twin ? 'the skill with the same name is used' : 'a small skill points to the command file'
+    const reason = twin ? 'the skill with the same name is used' : 'the command is a skill there'
     const plan = {claude: native(), codex: fallback(reason), antigravity: fallback(reason), grok: native()}
     if (command.shell) {
-      tree.change(command.file, addNotes(tree.read(command.file), [SHELL_NOTE], plugin.date), 'a note on embedded shell commands')
+      if (!command.name.includes(':')) tree.change(command.file, addNotes(tree.read(command.file), [SHELL_NOTE], plugin.date), 'a note on embedded shell commands')
       plan.grok = fallback('a note asks Grok to run the embedded shell commands')
     }
     const nested = command.name.includes(':')
@@ -219,23 +225,11 @@ export function buildCommands(context) {
     plugin.plans.push({feature: 'Commands', item: command.name, plan})
     if (twin) continue
     taken.add(command.slug)
-    const dir = `adapters/skills/commands/${command.slug}`
-    const notes = delegationNotes(command.text, dir, source.agents)
-    if (/CLAUDE_PLUGIN_ROOT/.test(command.text)) notes.push(`The name CLAUDE_PLUGIN_ROOT means the folder of this plugin, which is \`${path.posix.relative(dir, '')}\` seen from this file.`)
-    if (command.shell) notes.push('An exclamation mark followed by a command in backticks means that you run that command first and use its output.')
-    if (/(?:^|\s)@[\w./-]+/m.test(command.text)) notes.push('An @ sign before a path means that you read that file.')
-    tree.make(`${dir}/SKILL.md`, `---
-name: ${command.slug}
-description: ${quoted(command.description.slice(0, 1000))}
-${command.manual ? 'disable-model-invocation: true\n' : ''}---
-
-Read \`${relative(dir, command.file)}\` completely and follow it. The path is relative to this file.
-
-- The text the user typed after the name of this skill replaces $ARGUMENTS. Its first word replaces $1, its second word $2, and so on.
-${notes.map(note => `- ${note}\n`).join('')}- If you cannot read that file, say so and stop.
-`, `the command ${command.name} for agents that cannot read it`)
-    if (command.manual) policyFile(context, dir, 'only the user starts this command in Codex')
-    for (const agent of nested ? ['codex', 'antigravity', 'grok'] : ['codex', 'antigravity']) if (plan[agent].status !== 'dropped') context.skillDirs[agent].push(dir)
+    const {body} = parseDoc(tree.read(command.file)), reads = nested ? ['codex', 'antigravity', 'grok'] : ['codex', 'antigravity']
+    for (const agent of reads) if (plan[agent].status !== 'dropped') {
+      const dir = `adapters/${agent}/skills/${command.slug}`
+      makeSkill(context, agent, dir, {name: command.slug, description: command.description, manual: command.manual, reason: `the command ${command.name}`}, skillBody(command.file, body.replace(CHANGED, ''), {agent, dir, agents: source.agents, args: true}))
+    }
   }
 }
 
@@ -260,19 +254,15 @@ export function buildRules(context) {
       always.push(rule)
       plan = {claude: fallback('a startup hook loads the rule'), codex: fallback('a startup hook loads the rule, once you trust the hook'), antigravity: native(), grok: fallback('a skill asks Grok to read the rule first. Not enforced')}
     } else {
-      const dir = `adapters/skills/rules/rule-${rule.name}`, manual = rule.mode === 'manual'
+      const manual = rule.mode === 'manual'
       const when = rule.mode === 'files' ? `Use when you read or change files that match ${rule.globs.join(', ')}.` : manual ? 'Use only when the user asks for this rule.' : 'Use when this topic comes up.'
-      tree.make(`${dir}/SKILL.md`, `---
-name: rule-${rule.name}
-description: ${quoted(`${(rule.description || `The ${rule.name} rule`).replace(/\.?$/, '.')} ${when}`)}
-${manual ? 'disable-model-invocation: true\n' : ''}---
-
-Read \`${relative(dir, rule.shared)}\` completely and follow it for this task. The path is relative to this file. If you cannot read it, say so.
-`, `the rule ${rule.name} for agents whose plugins have no rules`)
-      if (manual) policyFile(context, dir, 'only the user starts this rule in Codex')
-      const pointer = () => fallback('a small skill points to the rule')
-      plan = {claude: pointer(), codex: pointer(), antigravity: native(), grok: pointer()}
-      for (const agent of ['claude', 'codex', 'grok']) context.skillDirs[agent].push(dir)
+      const asSkill = () => fallback('the rule is a skill there')
+      plan = {claude: asSkill(), codex: asSkill(), antigravity: native(), grok: asSkill()}
+      const description = `${(rule.description || `The ${rule.name} rule`).replace(/\.?$/, '.')} ${when}`
+      for (const agent of ['claude', 'codex', 'grok']) {
+        const dir = `adapters/${agent}/skills/rule-${rule.name}`
+        makeSkill(context, agent, dir, {name: `rule-${rule.name}`, description, manual, reason: `the rule ${rule.name}`}, skillBody(rule.shared, rule.body, {agent, dir}, 'Follow this rule for the current task.\n\n'))
+      }
     }
     plugin.plans.push({feature: rule.mode === 'always' ? 'Always-on rules' : 'Rules for certain files or tasks', item: rule.name, plan: decide(context, 'rule', rule.name, plan)})
   }
@@ -280,35 +270,20 @@ Read \`${relative(dir, rule.shared)}\` completely and follow it for this task. T
   tree.make('adapters/run/load-rules.mjs', template('load-rules.mjs'), 'loads the always-on rules at startup')
   const command = `node "\${CLAUDE_PLUGIN_ROOT}/adapters/run/load-rules.mjs" ${always.map(rule => `"${rule.shared}"`).join(' ')}`
   for (const agent of ['claude', 'codex']) (context.extraHooks[agent].SessionStart ??= []).push({hooks: [{type: 'command', command, timeout: 10}]})
-  const dir = `adapters/skills/rules/${name}-rules`
-  tree.make(`${dir}/SKILL.md`, `---
-name: ${name}-rules
-description: ${quoted(`Rules of the ${name} plugin that apply to every task. Read this skill at the start of each session, before any other work.`)}
----
-
-Read these files completely and follow them for the whole session. Paths are relative to this file.
-
-${always.map(rule => `- \`${relative(dir, rule.shared)}\``).join('\n')}
-`, 'the always-on rules for Grok Build')
-  context.skillDirs.grok.push(dir)
+  const dir = `adapters/grok/skills/${name}-rules`
+  makeSkill(context, 'grok', dir, {name: `${name}-rules`, description: `Rules of the ${name} plugin that apply to every task. Read this skill at the start of each session, before any other work.`, reason: 'the always-on rules'}, `Follow these rules for the whole session.\n\n${always.map(rule => nativeText(rule.body, {agent: 'grok', from: path.posix.dirname(rule.shared), dir})).join('\n')}`)
 }
 
 export function buildStyles(context) {
   const {source, tree, plugin} = context
   for (const style of source.styles) {
-    const dir = `adapters/skills/styles/style-${style.slug}`
-    tree.make(`${dir}/SKILL.md`, `---
-name: style-${style.slug}
-description: ${quoted(`Turns on the ${style.name} answer style for this chat. ${style.description}`.trim())}
-disable-model-invocation: true
----
-
-Read \`${relative(dir, style.file)}\` completely and write your answers in that style until the user asks you to stop. The path is relative to this file.
-`, `the output style ${style.name} as a skill`)
-    policyFile(context, dir, 'only the user starts this style in Codex')
+    const {body} = parseDoc(tree.read(style.file)), description = `Turns on the ${style.name} answer style for this chat. ${style.description}`.trim()
+    for (const agent of ['codex', 'antigravity', 'grok']) {
+      const dir = `adapters/${agent}/skills/style-${style.slug}`
+      makeSkill(context, agent, dir, {name: `style-${style.slug}`, description, manual: true, reason: `the output style ${style.name}`}, skillBody(style.file, body, {agent, dir}, 'Write your answers in this style until the user asks you to stop.\n\n'))
+    }
     const skill = () => fallback('a skill that you turn on yourself')
     plugin.plans.push({feature: 'Output styles', item: style.name, plan: decide(context, 'style', style.name, {claude: native(), codex: skill(), antigravity: skill(), grok: skill()})})
-    for (const agent of ['codex', 'antigravity', 'grok']) context.skillDirs[agent].push(dir)
   }
 }
 
@@ -334,7 +309,11 @@ export function buildHooks(context) {
         // Antigravity starts hooks in the plugin folder and does not fill in a variable.
         const script = agent === 'antigravity' ? 'node ./adapters/run/hook-bridge.mjs' : 'node "${CLAUDE_PLUGIN_ROOT}/adapters/run/hook-bridge.mjs"'
         const made = translated ? {type: 'command', command: `${script} ${agent} ${event} ${group} ${handler}`, ...(hook.timeout ? {timeout: hook.timeout} : {})} : {...hook}
+        // Grok reports an error for each field it does not know.
+        if (agent === 'grok') for (const key of Object.keys(made)) if (!GROK_FIELDS.has(key)) delete made[key]
         if (agent === 'antigravity') made.timeout = (hook.timeout ?? 60) + 5
+        // Codex gives this event at most 3 seconds, and warns about more.
+        if (agent === 'codex' && event === 'SessionEnd' && made.timeout > 3) made.timeout = 3
         // Grok stops many hooks after 5 seconds if they name no limit.
         if (agent === 'grok' && !made.timeout && !['Stop', 'SubagentStop'].includes(event)) made.timeout = 60
         for (const target of plan[agent].target ?? [{event, matcher}]) {
@@ -366,7 +345,8 @@ export function buildServers(context) {
   tree.make('adapters/codex/mcp.json', toJson({mcpServers: pick('codex')}), 'the MCP servers that Codex gets')
   const antigravity = pick('antigravity')
   if (Object.keys(antigravity).length && !source.files.includes('mcp_config.json')) tree.make('mcp_config.json', toJson({mcpServers: antigravity}), 'the MCP servers that Antigravity gets')
-  const unchanged = source.files.includes('.mcp.json') && !source.manifests.claude?.mcpServers && servers.every(server => server.plan.grok.status === 'native' && !server.config.grok)
+  // Claude Code accepts a list of servers without "mcpServers" around it. Grok does not.
+  const unchanged = source.files.includes('.mcp.json') && JSON.parse(source.read('.mcp.json').replace(/^\uFEFF/, '')).mcpServers && !source.manifests.claude?.mcpServers && servers.every(server => server.plan.grok.status === 'native' && !server.config.grok)
   if (unchanged) return
   tree.make('adapters/grok/mcp.json', toJson({mcpServers: pick('grok')}), 'the MCP servers that Grok Build gets')
   context.grokServers = true

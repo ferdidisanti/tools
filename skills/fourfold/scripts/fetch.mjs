@@ -1,7 +1,7 @@
 // Downloads a GitHub repo as plain files. Hooks, submodules and links of the repo cannot act during this.
 import fs from 'node:fs'
 import path from 'node:path'
-import {Stop, git, isDir, isFile, run} from './lib.mjs'
+import {Stop, git, isDir, isFile, readJson, run, start} from './lib.mjs'
 
 export function parseUrl(text) {
   const match = String(text).trim().match(/^(?:https?:\/\/(?:www\.)?github\.com\/|git@github\.com:)?([\w-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:tree|blob)\/(.+?))?\/?(?:[?#].*)?$/)
@@ -9,23 +9,26 @@ export function parseUrl(text) {
   return {owner: match[1], repo: match[2], rest: match[3] ? decodeURIComponent(match[3]) : ''}
 }
 
-export function fetchRepo(url, dir) {
+// Set `reuse` to convert the same download again, for example with a decisions file.
+export function fetchRepo(url, dir, {reuse = false} = {}) {
+  const marker = path.join(dir, '.git', 'fourfold.json')
+  if (reuse && isFile(marker)) { const earlier = readJson(marker); if (earlier.url === url) return {...earlier.found, dir} }
   const {owner, repo, rest} = parseUrl(url)
   const remote = `https://github.com/${owner}/${repo}.git`
   let ref = '', sub = ''
-  if (rest) {
+  if (/^(?:main|master|HEAD)(?:\/|$)/.test(rest)) { ref = rest.split('/')[0]; sub = rest.split('/').slice(1).join('/') }
+  else if (/^[0-9a-f]{40}(?:\/|$)/.test(rest)) { ref = rest.slice(0, 40); sub = rest.slice(41) }
+  else if (rest) {
     // A branch name may hold slashes, so ask GitHub which prefix is a branch or a tag.
     const refs = new Set(git(['ls-remote', '--heads', '--tags', remote]).split('\n').map(line => line.split('\t')[1]?.replace(/^refs\/(?:heads|tags)\//, '')))
     const parts = rest.split('/')
     for (let end = parts.length; end > 0 && !ref; end--) if (refs.has(parts.slice(0, end).join('/'))) { ref = parts.slice(0, end).join('/'); sub = parts.slice(end).join('/') }
-    if (!ref && /^[0-9a-f]{40}$/.test(parts[0])) { ref = parts[0]; sub = parts.slice(1).join('/') }
     if (!ref) throw new Stop(`No branch, tag or full commit in "${rest}" was found in ${owner}/${repo}.`, 1)
   }
   if (fs.existsSync(dir)) fs.rmSync(dir, {recursive: true, force: true})
   fs.mkdirSync(dir, {recursive: true})
   const settings = ['-c', 'core.symlinks=false', '-c', 'core.autocrlf=false']
   git(['init', '-q'], dir)
-  for (const [key, value] of [['core.symlinks', 'false'], ['core.autocrlf', 'false'], ['core.longpaths', 'true']]) git(['config', key, value], dir)
   git([...settings, 'fetch', '-q', '--depth', '1', remote, ref || 'HEAD'], dir)
   git([...settings, 'checkout', '-q', '--detach', 'FETCH_HEAD'], dir)
   const commit = git(['rev-parse', 'HEAD'], dir)
@@ -37,7 +40,9 @@ export function fetchRepo(url, dir) {
   })
   resolveLinks(dir, entries.filter(entry => entry.mode === '120000').map(entry => entry.file), sub)
   const submodules = entries.filter(entry => entry.mode === '160000').map(entry => entry.file)
-  return {owner, repo, sub, commit, dir, submodules, executable: entries.filter(entry => entry.mode === '100755').map(entry => entry.file)}
+  const found = {owner, repo, sub, commit, submodules, executable: entries.filter(entry => entry.mode === '100755').map(entry => entry.file)}
+  fs.writeFileSync(marker, JSON.stringify({url, found}))
+  return {...found, dir}
 }
 
 // Git wrote every link as a small text file with its target. Replace it with a copy, if the target is inside the repo.
@@ -61,7 +66,12 @@ function resolveLinks(root, links, sub) {
   }
 }
 
+const LOGIN = ['api', 'user', '--jq', '.login']
 export function signedInAccount() {
-  const result = run('gh', ['api', 'user', '--jq', '.login'])
+  const result = run('gh', LOGIN)
+  return result.ok ? result.out.trim() : null
+}
+export async function askAccount() {
+  const result = await start('gh', LOGIN, {timeout: 15000})
   return result.ok ? result.out.trim() : null
 }
