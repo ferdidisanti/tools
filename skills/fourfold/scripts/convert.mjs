@@ -224,7 +224,14 @@ function writeManifests(context) {
   // Antigravity rejects keys it does not know.
   const antigravity = {$schema: 'https://antigravity.google/schemas/v1/plugin.json', ...meta, author: Object.fromEntries(['name', 'email', 'url'].filter(key => author[key]).map(key => [key, author[key]]))}
   if (context.displayName !== name) antigravity.displayName = context.displayName
-  for (const key of ['logo', 'suggestedPrompts']) if (source.manifests.antigravity?.[key]) antigravity[key] = source.manifests.antigravity[key]
+  // The authors' logo and example prompts often stand only in the files for another agent.
+  const shown = codex.interface, images = [source.manifests.antigravity?.logo, shown.logo, shown.composerIcon, first.logo, first.icon].filter(file => typeof file === 'string' && !/^https?:/.test(file) && /\.(?:svg|png|jpe?g|webp)$/i.test(file)).map(inside)
+  const logo = images.find(tree.has), prompts = [source.manifests.antigravity?.suggestedPrompts ?? shown.defaultPrompt ?? []].flat().filter(prompt => typeof prompt === 'string' && prompt.trim())
+  // The Antigravity marketplace leaves out folders that start with a dot.
+  const hidden = logo && /(?:^|\/)\./.test(logo), visible = hidden ? `assets/${base(logo)}` : logo
+  if (hidden && !tree.has(visible)) tree.make(visible, fs.readFileSync(path.join(context.out, logo)), 'the logo, where Antigravity finds it')
+  if (logo) antigravity.logo = visible
+  if (prompts.length) antigravity.suggestedPrompts = prompts.slice(0, 3)
   if (extra('antigravity').length) antigravity.skills = extra('antigravity')
   tree.make('.antigravity-plugin/plugin.json', toJson(antigravity), 'the Antigravity manifest')
 

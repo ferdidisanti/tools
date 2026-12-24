@@ -234,14 +234,14 @@ export async function validate(root) {
     const result = await startCli(cli, args)
     validators[agent] = result.ok ? 'passed' : 'failed'
     if (!result.ok) errors.push(`${TITLES[agent]}: its validator failed: ${messages(result.out) ?? (result.out + result.err).trim().slice(0, 800)}`)
-    else if (agent === 'antigravity') try { for (const item of JSON.parse(result.out).findings ?? []) if (item.severity === 'warning' && !/never loaded|shadowed|ignored/.test(item.message ?? '')) warnings.push(`Antigravity validator: ${item.file}: ${item.message}`) } catch { /* only extra detail */ }
+    else if (agent === 'antigravity') try { for (const item of JSON.parse(result.out).findings ?? []) if (item.severity === 'warning' && !/never loaded|shadowed|ignored|only the first \d+ are loaded/.test(item.message ?? '')) warnings.push(`Antigravity validator: ${item.file}: ${item.message}`) } catch { /* only extra detail */ }
   }))
   return {errors, warnings, validators}
 }
 // The error texts in a JSON report, without the rest of it.
 function messages(text) {
   const found = new Set()
-  const walk = value => { if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) if (key === 'errors' && Array.isArray(item)) item.forEach(entry => found.add(entry.message ?? String(entry))); else walk(item) }
+  const walk = value => { if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) if (key === 'errors' && Array.isArray(item)) item.forEach(entry => found.add(entry.message ?? String(entry))); else if (item?.severity === 'error') found.add(`${item.file}: ${item.message}`); else walk(item) }
   try { walk(JSON.parse(text)) } catch { return null }
   return found.size ? [...found].join(' ') : null
 }

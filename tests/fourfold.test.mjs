@@ -317,3 +317,12 @@ test('names, links and headers are read safely', () => {
   assert.deepEqual(repairHeader(doc), ['hint'])
   assert.match(renderDoc(doc), /hint: "\[a\] \[b\]"\nmeta:\n  k: "v"/)
 })
+
+test('Antigravity gets the logo and prompts of the source, and a hooks file for another tool does not count as its own', () => {
+  const sample = build({'.codex-plugin/plugin.json': JSON.stringify({name: 'sample', interface: {logo: './.codex-plugin/logo.svg', defaultPrompt: ['one', 'two', 'three', 'four']}}), '.codex-plugin/logo.svg': '<svg/>', 'hooks.json': '{"SessionStart":[{"command":"x"}]}'})
+  const manifest = json(sample, '.antigravity-plugin/plugin.json')
+  assert.deepEqual([manifest.logo, manifest.suggestedPrompts, read(sample, 'assets/logo.svg')], ['assets/logo.svg', ['one', 'two', 'three'], '<svg/>'])
+  assert.ok(json(sample, 'hooks.json').sample.PreToolUse)
+  const own = build({'hooks.json': '{"guard":{"Stop":[{"command":"x"}]}}'})
+  assert.deepEqual([json(own, 'hooks.json'), status(own.plugin, 'Hooks', 'SessionStart').antigravity], [{guard: {Stop: [{command: 'x'}]}}, 'dropped'])
+})

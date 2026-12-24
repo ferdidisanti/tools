@@ -167,7 +167,8 @@ export function scan(root, options = {}) {
   for (const event of cursorHooks) delete hooks[event]
 
   // A root hooks.json in the Antigravity format: named groups instead of one "hooks" key.
-  const ownAntigravityHooks = set.has('hooks.json') && !readJson(path.join(root, 'hooks.json')).hooks
+  const rootHooks = set.has('hooks.json') ? readJson(path.join(root, 'hooks.json')) : {}, named = Object.entries(rootHooks)
+  const ownAntigravityHooks = !rootHooks.hooks && named.length > 0 && named.every(([, group]) => group && typeof group === 'object' && !Array.isArray(group))
 
   // MCP servers.
   const servers = {}

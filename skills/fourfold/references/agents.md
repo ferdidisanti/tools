@@ -2,7 +2,7 @@
 
 Read this file only to settle a question about one agent. The script already applies all of it.
 
-Checked on 2026-12-15 with the official docs and with test installs, and again on 2026-12-24 with newer versions of Claude Code, Codex and Grok Build. [versions.json](versions.json) holds the tested versions and the pages.
+Checked on 2026-12-15 with the official docs and with test installs, and again on 2026-12-24 with newer versions of all four. [versions.json](versions.json) holds the tested versions and the pages.
 
 ## Files and manifests
 

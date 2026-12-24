@@ -8,8 +8,8 @@
     "docs": ["https://developers.openai.com/plugins/build/plugins.md", "https://developers.openai.com/codex/hooks.md", "https://developers.openai.com/codex/skills.md"]
   },
   "antigravity": {
-    "versions": ["1.5.31"],
-    "docs": ["https://antigravity.google/docs/build-plugins/", "https://antigravity.google/docs/hooks/", "https://antigravity.google/docs/skills/", "https://antigravity.google/docs/subagents/"]
+    "versions": ["1.5.31", "1.6.4"],
+    "docs": ["https://antigravity.google/docs/build-plugins.md", "https://antigravity.google/docs/hooks.md", "https://antigravity.google/docs/skills.md", "https://antigravity.google/docs/subagents.md"]
   },
   "grok": {
     "versions": ["2.0.21", "1.0.116"],
